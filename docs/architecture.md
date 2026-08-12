@@ -22,6 +22,8 @@ The planner is deterministic. AI may propose or generate tests only after a conc
 3. Copy isolation protects the target tree but is not a process or network sandbox.
 4. Docker isolation mounts source read-only, limits resources and disables networking by default.
 5. Generated code is untrusted until it compiles, executes and produces a normalized artifact.
+6. Runtime images are pinned by digest, so the contents of the sandbox are fixed
+   at review time rather than at run time.
 
 ## Adapter lifecycle
 
@@ -45,6 +47,7 @@ Adapters must never translate “tool unavailable” into “passed.”
 4. Agentic QE and SPECTRA generation adapters with patch quarantine
 5. MegaLinter, coverage and mutation parsers
 6. Change-impact graph and baseline comparison
-7. Signed/pinned tool images and an adapter conformance suite
+7. Image signature verification (cosign) and an adapter conformance suite —
+   digest pinning landed in `omnitest/images.py`; signatures have not
 8. Benchmark corpus containing passing, failing, flaky, unsafe and partially testable repositories
 

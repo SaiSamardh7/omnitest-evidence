@@ -1,0 +1,96 @@
+name: "OmniTest Evidence"
+description: "Plan and run evidence-driven checks on a repository, then report what passed, what failed, and what was never tested."
+branding:
+  icon: "check-circle"
+  color: "purple"
+
+inputs:
+  target:
+    description: "Local path or Git URL to scan."
+    required: false
+    default: "."
+  execute:
+    description: "Run the planned commands. When false the action only plans, which executes nothing from the target."
+    required: false
+    default: "false"
+  isolation:
+    description: "copy, docker, or in-place. Defaults to docker for remote targets and copy for local ones."
+    required: false
+    default: ""
+  core-only:
+    description: "Skip optional specialist tools (Semgrep, Trivy, Schemathesis, Playwright)."
+    required: false
+    default: "false"
+  fail-on-risk:
+    description: "Fail the step when the risk score is at or above this value (0-100). Empty disables the gate."
+    required: false
+    default: ""
+  report-path:
+    description: "Where to write the JSON report."
+    required: false
+    default: "omnitest-report.json"
+  markdown-path:
+    description: "Where to write the Markdown report."
+    required: false
+    default: "omnitest-report.md"
+
+outputs:
+  risk-score:
+    description: "Risk score out of 100."
+    value: ${{ steps.scan.outputs.risk-score }}
+  trust-score:
+    description: "Evidence trust score out of 100; how much of the verdict rests on parsed artifacts."
+    value: ${{ steps.scan.outputs.trust-score }}
+  report:
+    description: "Path to the JSON report."
+    value: ${{ inputs.report-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install OmniTest
+      shell: bash
+      # Installed from this action's own checkout, so the version that runs is
+      # the version the workflow pinned.
+      run: python3 -m pip install --disable-pip-version-check "${{ github.action_path }}"
+
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        EXECUTE: ${{ inputs.execute }}
+        ISOLATION: ${{ inputs.isolation }}
+        CORE_ONLY: ${{ inputs.core-only }}
+        REPORT: ${{ inputs.report-path }}
+        MARKDOWN: ${{ inputs.markdown-path }}
+      run: |
+        set -o pipefail
+        args=(scan "$TARGET" --output "$REPORT" --markdown "$MARKDOWN")
+        [ "$EXECUTE" = "true" ] && args+=(--execute)
+        [ "$CORE_ONLY" = "true" ] && args+=(--core-only)
+        [ -n "$ISOLATION" ] && args+=(--isolation "$ISOLATION")
+        # A failing check is a report to publish, not a reason to abort before
+        # the summary is written; the gate below decides the step's fate.
+        omnitest "${args[@]}" || true
+        python3 - <<'PY' >> "$GITHUB_OUTPUT"
+        import json, os
+        report = json.load(open(os.environ["REPORT"]))
+        print(f"risk-score={report['risk']['score']}")
+        print(f"trust-score={report['risk']['trust_score']}")
+        PY
+        cat "$MARKDOWN" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Gate on risk
+      if: inputs.fail-on-risk != ''
+      shell: bash
+      env:
+        SCORE: ${{ steps.scan.outputs.risk-score }}
+        TRUST: ${{ steps.scan.outputs.trust-score }}
+        LIMIT: ${{ inputs.fail-on-risk }}
+      run: |
+        echo "Risk ${SCORE}/100 (threshold ${LIMIT}); evidence trust ${TRUST}/100."
+        if [ "$SCORE" -ge "$LIMIT" ]; then
+          echo "::error::Risk score ${SCORE} is at or above the ${LIMIT} threshold."
+          exit 1
+        fi

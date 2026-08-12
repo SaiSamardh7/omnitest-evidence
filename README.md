@@ -21,28 +21,38 @@ It does not claim to prove that a repository is completely correct or fully test
 - Framework, OpenAPI, Docker, Compose, Kubernetes and Terraform signals
 - Optional Semgrep, Trivy, Schemathesis and Playwright planning
 - Owner-defined adapters through `.omnitest.json`
-- Copy, in-place and constrained Docker execution modes
+- Copy, in-place and constrained Docker execution modes, with every runtime image pinned by digest
 - JUnit XML and SARIF normalization
 - Risk score, evidence-confidence score and explicit blind spots
+- A GitHub Action that publishes the report to the job summary and can gate on risk
 - Evidence-supported test-generation candidates without silently modifying source
 - JSON reports for machines and Markdown reports for people
 
-## Quick start
-
-Python 3.11+ is the only dependency for planning and reporting.
+## Install
 
 ```bash
-python3 -m omnitest inspect /path/to/repository
-python3 -m omnitest plan /path/to/repository
-python3 -m omnitest gaps /path/to/repository
-python3 -m omnitest integrations
-python3 -m omnitest scan /path/to/repository
+pipx install omnitest-evidence
+```
+
+`pip install omnitest-evidence` works equally well. Python 3.11+ is the only
+requirement — the package declares no dependencies of its own, because a tool
+that inspects untrusted repositories should not enlarge the environment it runs
+in.
+
+## Quick start
+
+```bash
+omnitest inspect /path/to/repository
+omnitest plan /path/to/repository
+omnitest gaps /path/to/repository
+omnitest integrations
+omnitest scan /path/to/repository
 ```
 
 `scan` is non-executing by default. After reviewing `plan`, explicitly authorize commands:
 
 ```bash
-python3 -m omnitest scan /path/to/repository \
+omnitest scan /path/to/repository \
   --execute --isolation copy \
   --output reports/result.json \
   --markdown reports/result.md
@@ -51,10 +61,28 @@ python3 -m omnitest scan /path/to/repository \
 For a remote repository:
 
 ```bash
-python3 -m omnitest scan https://github.com/OWNER/REPOSITORY.git
+omnitest scan https://github.com/OWNER/REPOSITORY.git
 ```
 
-Remote code is never executed unless `--execute` is supplied.
+Remote code is never executed unless `--execute` is supplied. When it is,
+isolation defaults to `docker` for remote targets and `copy` for local ones —
+`copy` protects the target's files but is not a process or network boundary, and
+a cloned URL is unfamiliar code. Pass `--isolation` to override.
+
+Running from a checkout without installing still works: `python3 -m omnitest …`.
+
+## Use it in CI
+
+```yaml
+- uses: SaiSamardh7/omnitest-evidence@v0
+  with:
+    execute: "true"
+    fail-on-risk: "60"
+```
+
+The action writes the Markdown report to the job summary and exposes
+`risk-score` and `trust-score` as step outputs. With `execute` left at its
+default it plans only, which runs nothing from the repository under test.
 
 ## Execution policies
 
@@ -65,6 +93,8 @@ Remote code is never executed unless `--execute` is supplied.
 | `in-place` | May modify the target | Host network and processes | Trusted CI workspaces only |
 
 Docker mode uses `--network none` unless `--network bridge` is explicitly selected. Images must already be present when networking is disabled. Dependency installation is not performed automatically.
+
+Every runtime image is pinned by manifest digest in [`omnitest/images.py`](omnitest/images.py), so a run executes the same bytes today and next month and a tag owner cannot change what runs inside the sandbox. Two limits are worth stating plainly: pinning fixes the scanner *binary*, not its rule or vulnerability database — under `--network none`, Semgrep and Trivy scan with whatever shipped in the image, so bump those pins on a schedule or use `--network bridge` when currency matters more than isolation. And images supplied by a target's own `.omnitest.json` are outside this project's control; the report lists any that floated under `execution_policy.unpinned_images` rather than refusing to run them.
 
 `copy` mode symlinks `node_modules` into the workspace rather than copying it, and Python checks use the project's own `.venv` interpreter when one exists, so checks run against the dependency set the repository declares. The trade-off is that a check writing inside `node_modules` writes into the real repository; use `--isolation docker`, which mounts the source read-only, when that matters.
 
@@ -137,10 +167,17 @@ Risk is not code coverage. It combines:
 
 The trust score covers executed evidence only. A clean report with low trust therefore cannot masquerade as proof of correctness.
 
+A check that exits 0 without producing the report it promised is recorded as
+`passed-unverified`, not `passed`. A suite whose reporter flag quietly broke and
+a suite that genuinely passed produce the same exit code, and only the missing
+artifact tells them apart. Checks that never promised an artifact — `go test
+./...`, `npm test` — still pass on their exit code, at lower confidence.
+
 ## Development
 
 ```bash
 python3 -m unittest discover -s tests -v
+python3 -m pytest -q
 python3 -m omnitest scan tests/fixtures/python_sample --execute --core-only
 ```
 
