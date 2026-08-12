@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 from omnitest.discovery import inspect_repository
+from omnitest.images import unpinned
 from omnitest.planner import build_plan, identify_blind_spots
 
 
@@ -59,6 +60,16 @@ class PlannerTests(unittest.TestCase):
             interpreter.write_text("#!/bin/sh\n")
             plan = build_plan(inspect_repository(root), root)
             self.assertEqual(_python_check(plan).command[0], str(interpreter))
+
+    def test_every_planned_runtime_image_is_pinned_by_digest(self):
+        # A floating tag makes a run unreproducible and lets whoever controls the
+        # tag choose what executes inside the sandbox.
+        for fixture in ("python_sample", "node_sample"):
+            root = FIXTURES / fixture
+            plan = build_plan(inspect_repository(root), root)
+            images = [check.runtime_image for check in plan if check.runtime_image]
+            self.assertTrue(images, f"{fixture} planned no image to check")
+            self.assertEqual(unpinned(images), [], f"{fixture} plans a floating tag")
 
     def test_web_app_exposes_accessibility_blind_spot(self):
         root = FIXTURES / "node_sample"
