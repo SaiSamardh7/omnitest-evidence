@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import glob
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -131,8 +132,22 @@ def _execute(
         search_root = artifact_search_root or check_work
         artifact_paths = _find_artifacts(search_root, check.artifact_globs, run_started)
         findings, evidence, coverage = normalize_artifacts(artifact_paths)
-        status = "passed" if process.returncode == 0 and not any(f.severity == "error" for f in findings) else "failed"
-        summary = f"{check.title} passed." if status == "passed" else f"{check.title} found failures or exited non-zero."
+        clean = process.returncode == 0 and not any(f.severity == "error" for f in findings)
+        # A check that declared artifacts and produced none did not run the way
+        # the plan described: a swallowed collection error and a green suite both
+        # exit 0, and only the missing report distinguishes them. Reporting that
+        # as "passed" is the failure this project exists to stop.
+        unverified = clean and bool(check.artifact_globs) and not artifact_paths
+        status = "passed-unverified" if unverified else "passed" if clean else "failed"
+        if unverified:
+            summary = (
+                f"{check.title} exited 0 but produced none of its expected artifacts "
+                f"({', '.join(check.artifact_globs)}); the result is unverified."
+            )
+        elif clean:
+            summary = f"{check.title} passed."
+        else:
+            summary = f"{check.title} found failures or exited non-zero."
         if coverage is not None:
             summary += f" Line coverage: {coverage:.1f}%."
         return CheckResult(
@@ -141,9 +156,11 @@ def _execute(
             findings=findings, evidence=evidence or [f"Process exit code: {process.returncode}"],
             artifacts=[str(path.relative_to(search_root)) for path in artifact_paths],
             stdout_tail=process.stdout[-TAIL_LIMIT:], stderr_tail=process.stderr[-TAIL_LIMIT:],
-            root_cause_hint=None if status == "passed" else "Inspect the command output and normalized findings.",
-            next_actions=[] if status == "passed" else [f"Reproduce with: {' '.join(check.command)}"],
-            confidence=0.95 if evidence else 0.75,
+            root_cause_hint=_hint(status),
+            next_actions=[] if status == "passed" else [f"Reproduce with: {shlex.join(check.command)}"],
+            # An exit code alone is weaker evidence than a parsed report, and a
+            # missing expected report is weaker still.
+            confidence=0.3 if unverified else 0.95 if evidence else 0.75,
         )
     except subprocess.TimeoutExpired as exc:
         return CheckResult(
@@ -165,11 +182,11 @@ def _execute(
 def _docker_command(root: Path, check: CheckSpec, network: str, results: Path) -> list[str]:
     # check.command may reference host-only absolute paths (such as the running
     # interpreter), which do not exist inside runtime_image.
-    shell_command = " ".join(_shell_quote(part) for part in (check.container_command or check.command))
+    shell_command = shlex.join(check.container_command or check.command)
     wrapped = (
         "tar -C /source --exclude=.git --exclude=.omnitest --exclude=node_modules --exclude=target --exclude=.venv -cf - . "
         "| tar -C /work -xf - && "
-        f"cd {_shell_quote('/work/' + check.working_directory)} && "
+        f"cd {shlex.quote('/work/' + check.working_directory)} && "
         f"{shell_command}; code=$?; mkdir -p /results/.omnitest/artifacts; "
         "cp -a .omnitest/artifacts/. /results/.omnitest/artifacts/ 2>/dev/null || true; exit $code"
     )
@@ -182,8 +199,15 @@ def _docker_command(root: Path, check: CheckSpec, network: str, results: Path) -
     ]
 
 
-def _shell_quote(value: str) -> str:
-    return "'" + value.replace("'", "'\"'\"'") + "'"
+def _hint(status: str) -> str | None:
+    if status == "passed":
+        return None
+    if status == "passed-unverified":
+        return (
+            "The command reported success without writing its report. Confirm the reporter "
+            "flag is still correct and that nothing upstream exited early."
+        )
+    return "Inspect the command output and normalized findings."
 
 
 def _find_artifacts(root: Path, patterns: list[str], newer_than: float) -> list[Path]:
