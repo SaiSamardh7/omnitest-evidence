@@ -1,0 +1,8 @@
+{
+  "name": "node-sample",
+  "private": true,
+  "scripts": { "test": "vitest run" },
+  "devDependencies": { "vitest": "1.0.0", "@playwright/test": "1.0.0" },
+  "dependencies": { "react": "18.0.0" }
+}
+

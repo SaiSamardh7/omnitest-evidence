@@ -1,0 +1,78 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from .discovery import inspect_repository
+from .executor import execute_plan
+from .generation import propose_test_candidates
+from .catalog import integration_status
+from .models import to_dict
+from .planner import build_plan, identify_blind_spots
+from .reporting import build_report, markdown, write_json
+from .targets import resolve_target
+
+
+def parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser(prog="omnitest", description="Evidence-driven testing for unfamiliar repositories")
+    sub = root.add_subparsers(dest="command", required=True)
+    sub.add_parser("integrations", help="Show specialist integration and local availability status")
+    for name in ("inspect", "plan", "gaps"):
+        command = sub.add_parser(name)
+        command.add_argument("target", help="Local directory or Git URL")
+    scan = sub.add_parser("scan")
+    scan.add_argument("target", help="Local directory or Git URL")
+    scan.add_argument("--execute", action="store_true", help="Consent to execute discovered repository commands")
+    scan.add_argument("--isolation", choices=("copy", "docker", "in-place"), default="copy")
+    scan.add_argument("--network", choices=("none", "bridge"), default="none", help="Docker network policy")
+    scan.add_argument("--timeout", type=int, default=600, help="Per-check timeout in seconds")
+    scan.add_argument("--output", type=Path, default=Path("omnitest-report.json"))
+    scan.add_argument("--markdown", type=Path, default=Path("omnitest-report.md"))
+    scan.add_argument("--core-only", action="store_true", help="Do not plan optional specialist tools")
+    return root
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    if args.command == "integrations":
+        print(json.dumps(integration_status(), indent=2))
+        return 0
+    try:
+        with resolve_target(args.target) as target:
+            inventory = inspect_repository(target)
+            if args.command == "inspect":
+                print(json.dumps(to_dict(inventory), indent=2))
+                return 0
+            plan = build_plan(inventory, target, include_optional=not getattr(args, "core_only", False))
+            spots = identify_blind_spots(inventory, plan)
+            candidates = propose_test_candidates(target, inventory)
+            if args.command == "gaps":
+                print(json.dumps(to_dict(candidates), indent=2))
+                return 0
+            if args.command == "plan":
+                print(json.dumps({"checks": to_dict(plan), "blind_spots": to_dict(spots)}, indent=2))
+                return 0
+            results = execute_plan(
+                target, plan, allow_execution=args.execute, isolation=args.isolation,
+                network=args.network, timeout=args.timeout,
+            )
+            report = build_report(
+                args.target, inventory, plan, results, spots, candidates,
+                {"execution_allowed": args.execute, "isolation": args.isolation, "network": args.network, "timeout": args.timeout},
+            )
+            write_json(report, args.output)
+            args.markdown.parent.mkdir(parents=True, exist_ok=True)
+            args.markdown.write_text(markdown(report), encoding="utf-8")
+            print(f"Report: {args.output}")
+            print(f"Readable report: {args.markdown}")
+            print(f"Risk: {report.risk.score}/100 ({report.risk.level}); evidence trust: {report.risk.trust_score}/100")
+            return 1 if any(result.status in {"failed", "error"} for result in results) else 0
+    except (ValueError, OSError) as exc:
+        print(f"omnitest: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

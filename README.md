@@ -1,0 +1,131 @@
+# OmniTest Evidence
+
+OmniTest is an evidence-driven test planner and orchestrator for unfamiliar Git repositories. It detects a repository's stacks, discovers existing tests, selects specialist tools, runs approved checks in an isolated copy or constrained container, normalizes their evidence, and reports both failures **and what it could not establish**.
+
+This is an executable MVP, not a claim that one program can perfectly test every system. The integration boundary is intentional: mature tools remain independent and OmniTest consumes their commands and standard artifacts.
+
+## What works now
+
+- Local directories and shallow-cloned HTTP/SSH Git targets
+- Python, Node.js, Go, Rust, Maven and Gradle test discovery, including nested projects
+- Framework, OpenAPI, Docker, Compose, Kubernetes and Terraform signals
+- Optional Semgrep, Trivy, Schemathesis and Playwright planning
+- Owner-defined adapters through `.omnitest.json`
+- Copy, in-place and constrained Docker execution modes
+- JUnit XML and SARIF normalization
+- Risk score, evidence-confidence score and explicit blind spots
+- Evidence-supported test-generation candidates without silently modifying source
+- JSON reports for machines and Markdown reports for people
+
+## Quick start
+
+Python 3.11+ is the only dependency for planning and reporting.
+
+```bash
+python3 -m omnitest inspect /path/to/repository
+python3 -m omnitest plan /path/to/repository
+python3 -m omnitest gaps /path/to/repository
+python3 -m omnitest integrations
+python3 -m omnitest scan /path/to/repository
+```
+
+`scan` is non-executing by default. After reviewing `plan`, explicitly authorize commands:
+
+```bash
+python3 -m omnitest scan /path/to/repository \
+  --execute --isolation copy \
+  --output reports/result.json \
+  --markdown reports/result.md
+```
+
+For a remote repository:
+
+```bash
+python3 -m omnitest scan https://github.com/OWNER/REPOSITORY.git
+```
+
+Remote code is never executed unless `--execute` is supplied.
+
+## Execution policies
+
+| Mode | Filesystem behavior | Network/process boundary | Intended use |
+|---|---|---|---|
+| `copy` | Executes in a temporary copy | Host network and processes | Trusted projects; useful default for development |
+| `docker` | Read-only source; writable ephemeral work tree | 2 CPUs, 2 GiB, 256 PIDs, network off by default | Unfamiliar repositories |
+| `in-place` | May modify the target | Host network and processes | Trusted CI workspaces only |
+
+Docker mode uses `--network none` unless `--network bridge` is explicitly selected. Images must already be present when networking is disabled. Dependency installation is not performed automatically.
+
+No general-purpose sandbox makes hostile builds perfectly safe. Use a disposable VM for adversarial repositories.
+
+## Repository configuration
+
+Add `.omnitest.json` to disable discovered checks or register commands whose outputs are JUnit XML, SARIF or coverage XML:
+
+```json
+{
+  "disable": ["semgrep"],
+  "checks": [
+    {
+      "id": "contract-tests",
+      "title": "Run checkout contract tests",
+      "category": "integration",
+      "command": ["./scripts/test-contracts"],
+      "working_directory": "services/checkout",
+      "artifact_globs": ["artifacts/junit/*.xml"],
+      "runtime_image": "company/test-runtime@sha256:PINNED_DIGEST",
+      "risk_weight": 8,
+      "reason": "Checkout is a revenue-critical boundary."
+    }
+  ]
+}
+```
+
+The supported categories are `existing-tests`, `static`, `security`, `api`, `e2e`, `accessibility`, `integration`, `mutation`, `performance`, and `generated-tests`.
+
+## Specialist-tool strategy
+
+OmniTest does not copy these projects into one unmaintainable codebase. It delegates to them through adapters and consumes evidence:
+
+| Project | OmniTest role | Current status |
+|---|---|---|
+| [Agentic QE](https://github.com/proffesor-for-testing/agentic-qe) | Generate tests for ranked candidates | Candidate contract ready; MCP adapter is next |
+| [SPECTRA](https://github.com/AutomateThePlanet/Spectra) | Derive tests from requirements and verify grounding | Candidate/requirements contract ready; CLI adapter is next |
+| [MegaLinter](https://github.com/oxsecurity/megalinter) | Broad language-aware quality checks | Custom adapter supported; first-class output parser is next |
+| [TestSpark](https://github.com/JetBrains-Research/TestSpark) | Java/Kotlin IDE test generation | Recommendation-only because it is IDE/research oriented |
+| [EvoMaster](https://github.com/WebFuzzing/evomaster) | Stateful API/RPC generation | Conditional adapter planned; service lifecycle is required |
+| [Schemathesis](https://github.com/schemathesis/schemathesis) | OpenAPI/GraphQL property testing | Auto-detected; execution waits for a base URL/startup policy |
+| [Playwright](https://github.com/microsoft/playwright) | Browser E2E tests | Auto-detected and executable when installed |
+| [Testcontainers](https://github.com/testcontainers) | Real integration dependencies | Detected indirectly from project tests; not itself a runner |
+| [Trivy](https://github.com/aquasecurity/trivy) | Vulnerability, secret and IaC scanning | First-class SARIF adapter |
+| [Semgrep](https://github.com/semgrep/semgrep) | Static/security analysis | First-class SARIF adapter |
+| Mutation tools | Test-strength validation | Reported as a blind spot; stack-specific adapters are next |
+
+The next adapter protocol will allow tool plugins to declare applicability, prerequisites, command construction, artifacts, recovery guidance and generation side effects.
+
+## Evidence and risk model
+
+Every check returns:
+
+```text
+status, summary, exit code, duration,
+normalized findings, evidence, artifacts,
+root-cause hint, next actions, confidence
+```
+
+Risk is not code coverage. It combines:
+
+- failed checks, weighted by category;
+- unavailable or unexecuted checks;
+- applicable dimensions that produced no evidence.
+
+The trust score covers executed evidence only. A clean report with low trust therefore cannot masquerade as proof of correctness.
+
+## Development
+
+```bash
+python3 -m unittest discover -s tests -v
+python3 -m omnitest scan tests/fixtures/python_sample --execute --core-only
+```
+
+See [docs/architecture.md](docs/architecture.md) for the system boundaries and roadmap.
