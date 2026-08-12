@@ -19,4 +19,8 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m unittest discover -s tests -v
+      # unittest skips the fixture repositories because they are not packages;
+      # pytest does not, so run both or a broken collection stays invisible.
+      - run: pip install pytest
+      - run: python -m pytest -q
       - run: python -m omnitest plan tests/fixtures/python_sample

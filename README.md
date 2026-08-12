@@ -1,8 +1,18 @@
 # OmniTest Evidence
 
-OmniTest is an evidence-driven test planner and orchestrator for unfamiliar Git repositories. It detects a repository's stacks, discovers existing tests, selects specialist tools, runs approved checks in an isolated copy or constrained container, normalizes their evidence, and reports both failures **and what it could not establish**.
+**Test the repository. Measure the evidence. Expose the unknowns.**
 
-This is an executable MVP, not a claim that one program can perfectly test every system. The integration boundary is intentional: mature tools remain independent and OmniTest consumes their commands and standard artifacts.
+OmniTest Evidence is an open-source, evidence-driven test orchestrator for unfamiliar Git repositories. It detects languages, frameworks, services, infrastructure, and existing tests; selects suitable testing and security tools; executes approved checks in isolation; normalizes results from JUnit, SARIF, and coverage reports; identifies untested areas; and produces risk-weighted reports explaining what passed, what failed, what could not be tested, and how trustworthy each conclusion is.
+
+Most testing tools report their findings. OmniTest also reports the limits of the testing itself.
+
+The integration boundary is intentional: mature tools remain independent, and OmniTest consumes their commands and standard artifacts rather than reimplementing them.
+
+## Project status
+
+OmniTest Evidence is currently a working MVP and architectural foundation. It supports repository discovery, deterministic test planning, explicit execution approval, isolated execution, JUnit and SARIF normalization, test-gap detection, risk scoring, evidence-confidence scoring, JSON reports, Markdown reports, custom adapters, and integrations or integration plans for established testing tools.
+
+It does not claim to prove that a repository is completely correct or fully tested. Its purpose is to collect available evidence, identify failures, and clearly expose missing evidence.
 
 ## What works now
 
