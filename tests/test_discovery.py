@@ -3,7 +3,7 @@ import shutil
 import tempfile
 import unittest
 
-from omnitest.discovery import inspect_repository
+from omnitest.discovery import inspect_repository, scan_files
 from omnitest.generation import propose_test_candidates
 
 
@@ -37,6 +37,34 @@ class DiscoveryTests(unittest.TestCase):
             (root / "tests" / "fixture_data.json").write_text("{}")
             inventory = inspect_repository(root)
             self.assertEqual(inventory.test_files, ["tests/test_auth_service.py"])
+
+    def test_scan_prunes_ignored_directories_instead_of_descending(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repository"
+            (root / "src").mkdir(parents=True)
+            (root / "src" / "app.py").write_text("x = 1\n")
+            buried = root / "node_modules" / "pkg" / "deep" / "deeper"
+            buried.mkdir(parents=True)
+            for index in range(25):
+                (buried / f"m{index}.js").write_text("1\n")
+            files, truncated = scan_files(root)
+            self.assertEqual([p.name for p in files], ["app.py"])
+            self.assertFalse(truncated)
+
+    def test_scan_reports_truncation_at_the_file_limit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repository"
+            root.mkdir(parents=True)
+            for index in range(10):
+                (root / f"f{index}.py").write_text("1\n")
+            files, truncated = scan_files(root, max_files=4)
+            self.assertEqual(len(files), 4)
+            self.assertTrue(truncated)
+
+    def test_shared_walk_matches_an_independent_walk(self):
+        root = FIXTURES / "node_sample"
+        files, _ = scan_files(root.resolve())
+        self.assertEqual(inspect_repository(root, files=files), inspect_repository(root))
 
     def test_detects_node_frameworks(self):
         inventory = inspect_repository(FIXTURES / "node_sample")

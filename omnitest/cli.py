@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from .discovery import inspect_repository
+from .discovery import inspect_repository, scan_files
 from .executor import execute_plan
 from .generation import propose_test_candidates
 from .catalog import integration_status
@@ -32,6 +32,10 @@ def parser() -> argparse.ArgumentParser:
     scan.add_argument("--markdown", type=Path, default=Path("omnitest-report.md"))
     scan.add_argument("--core-only", action="store_true", help="Do not plan optional specialist tools")
     scan.add_argument(
+        "--jobs", type=int, default=4,
+        help="Checks to run concurrently; forced to 1 for --isolation in-place, which shares one tree",
+    )
+    scan.add_argument(
         "--inherit-env", action="store_true",
         help="Forward the full host environment to executed commands, including any credentials it holds",
     )
@@ -45,13 +49,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         with resolve_target(args.target) as target:
-            inventory = inspect_repository(target)
+            # One pruned walk serves discovery and candidate generation alike.
+            files, _ = scan_files(target.resolve())
+            inventory = inspect_repository(target, files=files)
             if args.command == "inspect":
                 print(json.dumps(to_dict(inventory), indent=2))
                 return 0
             plan = build_plan(inventory, target, include_optional=not getattr(args, "core_only", False))
             spots = identify_blind_spots(inventory, plan)
-            candidates = propose_test_candidates(target, inventory)
+            candidates = propose_test_candidates(target, inventory, files=files)
             if args.command == "gaps":
                 print(json.dumps(to_dict(candidates), indent=2))
                 return 0
@@ -61,6 +67,7 @@ def main(argv: list[str] | None = None) -> int:
             results = execute_plan(
                 target, plan, allow_execution=args.execute, isolation=args.isolation,
                 network=args.network, timeout=args.timeout, inherit_environment=args.inherit_env,
+                jobs=args.jobs,
             )
             report = build_report(
                 args.target, inventory, plan, results, spots, candidates,

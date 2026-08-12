@@ -6,10 +6,16 @@ import shutil
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from .discovery import SKIP_DIRS
 from .models import CheckResult, CheckSpec
 from .normalizers import normalize_artifacts
+
+# Directories that are never worth copying into a per-check workspace. Build
+# caches and vendored dependencies dominate copy time on real repositories.
+COPY_IGNORE = shutil.ignore_patterns(".omnitest", *sorted(SKIP_DIRS))
 
 TAIL_LIMIT = 8_000
 
@@ -51,19 +57,37 @@ def execute_plan(
     network: str = "none",
     timeout: int = 600,
     inherit_environment: bool = False,
+    jobs: int = 4,
 ) -> list[CheckResult]:
     if not allow_execution:
         return [_not_executed(check) for check in plan]
-    results: list[CheckResult] = []
-    for check in plan:
+
+    results: list[CheckResult | None] = [None] * len(plan)
+    runnable: list[tuple[int, CheckSpec]] = []
+    for index, check in enumerate(plan):
         if not check.enabled and not (isolation == "docker" and check.runtime_image):
-            results.append(_disabled(check))
-            continue
-        results.append(_execute(
+            results[index] = _disabled(check)
+        else:
+            runnable.append((index, check))
+
+    def run(item: tuple[int, CheckSpec]) -> tuple[int, CheckResult]:
+        index, check = item
+        return index, _execute(
             root, check, isolation=isolation, network=network, timeout=timeout,
             inherit_environment=inherit_environment,
-        ))
-    return results
+        )
+
+    # in-place checks share one working tree, so they must not overlap.
+    workers = 1 if isolation == "in-place" else max(1, min(jobs, len(runnable)))
+    if workers == 1:
+        for item in runnable:
+            index, result = run(item)
+            results[index] = result
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for index, result in pool.map(run, runnable):
+                results[index] = result
+    return [result for result in results if result is not None]
 
 
 def _execute(
@@ -78,7 +102,7 @@ def _execute(
         if isolation == "copy":
             temp = tempfile.TemporaryDirectory(prefix="omnitest-")
             work = Path(temp.name) / "repo"
-            shutil.copytree(root, work, ignore=shutil.ignore_patterns(".git", ".omnitest", "node_modules", "target", ".venv"))
+            shutil.copytree(root, work, ignore=COPY_IGNORE)
             command = check.command
         elif isolation == "docker":
             if not check.runtime_image:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections import Counter
 from pathlib import Path
@@ -47,17 +48,24 @@ def is_skipped(path: Path, root: Path) -> bool:
     return any(part in SKIP_DIRS for part in relative_parts)
 
 
-def _walk(root: Path, max_files: int):
-    count = 0
-    for path in root.rglob("*"):
-        if is_skipped(path, root):
-            continue
-        if not path.is_file():
-            continue
-        count += 1
-        if count > max_files:
-            return
-        yield path
+def scan_files(root: Path, max_files: int = 50_000) -> tuple[list[Path], bool]:
+    """Walk the repository once, pruning ignored directories as we descend.
+
+    ``rglob`` cannot prune: it descends into ``node_modules`` and ``.git`` in
+    full and only then discards the results, which dominates the runtime on
+    real repositories. Callers share the single result rather than re-walking.
+
+    Returns the files found and whether the walk hit ``max_files``.
+    """
+    files: list[Path] = []
+    for directory, subdirectories, filenames in os.walk(root):
+        subdirectories[:] = sorted(d for d in subdirectories if d not in SKIP_DIRS)
+        base = Path(directory)
+        for name in sorted(filenames):
+            if len(files) >= max_files:
+                return files, True
+            files.append(base / name)
+    return files, False
 
 
 def _read_text(path: Path, limit: int = 250_000) -> str:
@@ -67,13 +75,16 @@ def _read_text(path: Path, limit: int = 250_000) -> str:
         return ""
 
 
-def inspect_repository(root: Path, max_files: int = 50_000) -> Inventory:
+def inspect_repository(root: Path, max_files: int = 50_000, files: list[Path] | None = None) -> Inventory:
     root = root.resolve()
     inventory = Inventory(root=str(root))
     language_counts: Counter[str] = Counter()
-    files = list(_walk(root, max_files))
+    if files is None:
+        files, truncated = scan_files(root, max_files)
+    else:
+        truncated = len(files) >= max_files
     inventory.files_examined = len(files)
-    inventory.truncated = len(files) >= max_files
+    inventory.truncated = truncated
 
     for path in files:
         rel = relative(path, root)
@@ -99,11 +110,11 @@ def inspect_repository(root: Path, max_files: int = 50_000) -> Inventory:
         inventory.infrastructure.append("Docker")
     if names & {"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"}:
         inventory.infrastructure.append("Docker Compose")
-        _inspect_compose(root, inventory)
+        _inspect_compose(root, inventory, files)
     if language_counts.get("Terraform"):
         inventory.infrastructure.append("Terraform")
 
-    _inspect_package_json(root, inventory)
+    _inspect_package_json(root, inventory, files)
     _inspect_python(root, inventory)
     _inspect_other_frameworks(root, inventory, names)
     inventory.frameworks = sorted(set(inventory.frameworks))
@@ -114,9 +125,9 @@ def inspect_repository(root: Path, max_files: int = 50_000) -> Inventory:
     return inventory
 
 
-def _inspect_package_json(root: Path, inventory: Inventory) -> None:
-    for manifest in root.rglob("package.json"):
-        if is_skipped(manifest, root):
+def _inspect_package_json(root: Path, inventory: Inventory, files: list[Path]) -> None:
+    for manifest in files:
+        if manifest.name != "package.json":
             continue
         try:
             data = json.loads(_read_text(manifest))
@@ -164,11 +175,11 @@ def _inspect_other_frameworks(root: Path, inventory: Inventory, names: set[str])
             inventory.signals.append(Signal("build-system", framework, filename))
 
 
-def _inspect_compose(root: Path, inventory: Inventory) -> None:
+def _inspect_compose(root: Path, inventory: Inventory, files: list[Path]) -> None:
     """Extract top-level Compose service names without requiring a YAML dependency."""
     compose_names = {"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"}
-    for path in root.rglob("*"):
-        if path.name not in compose_names or is_skipped(path, root):
+    for path in files:
+        if path.name not in compose_names:
             continue
         in_services = False
         service_indent = 0

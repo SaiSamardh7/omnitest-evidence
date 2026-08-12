@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from .discovery import scan_files
 from .models import Inventory, TestCandidate
 
 SOURCE_SUFFIXES = {".py", ".js", ".jsx", ".ts", ".tsx", ".go", ".rs", ".java", ".kt", ".cs", ".rb", ".php"}
@@ -11,12 +12,17 @@ HIGH_RISK = re.compile(r"auth|login|permission|payment|billing|crypto|secret|tok
 MEDIUM_RISK = re.compile(r"api|controller|route|service|repository|database|worker|queue|parser|validator", re.I)
 
 
-def propose_test_candidates(root: Path, inventory: Inventory, limit: int = 50) -> list[TestCandidate]:
+def propose_test_candidates(
+    root: Path, inventory: Inventory, limit: int = 50, files: list[Path] | None = None,
+) -> list[TestCandidate]:
     """Propose, but never write, tests when a source-to-test gap is observable."""
+    root = root.resolve()
+    if files is None:
+        files, _ = scan_files(root)
     tested_tokens = {_token(Path(path).stem) for path in inventory.test_files}
     candidates: list[TestCandidate] = []
-    for path in root.rglob("*"):
-        if not path.is_file() or path.suffix.lower() not in SOURCE_SUFFIXES:
+    for path in files:
+        if path.suffix.lower() not in SOURCE_SUFFIXES:
             continue
         rel = path.relative_to(root)
         if any(part.lower() in SKIP_PARTS for part in rel.parts) or _looks_test(path.name):
