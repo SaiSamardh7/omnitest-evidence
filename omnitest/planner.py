@@ -8,6 +8,7 @@ import sys
 from functools import partial
 from pathlib import Path
 
+from .images import IMAGES
 from .models import BlindSpot, CheckSpec, Inventory
 
 RISK_WEIGHTS = {
@@ -81,7 +82,7 @@ def build_plan(
                 f"python-tests{suffix}", "existing-tests", f"Run Python tests ({project})", "pytest",
                 [interpreter, *pytest_args],
                 "Python source and test files were detected.", [interpreter],
-                [".omnitest/artifacts/pytest.xml"], "python:3.12-slim", str(project),
+                [".omnitest/artifacts/pytest.xml"], IMAGES["python"], str(project),
                 container_command=["python", *pytest_args],
             ))
     if {"JavaScript", "TypeScript"} & languages:
@@ -94,26 +95,26 @@ def build_plan(
             plan.append(spec(
                 f"node-tests{suffix}", "existing-tests", f"Run Node.js tests ({project})", "node-package-script",
                 [manager, "test"], "A JavaScript package with a test script was detected.", [manager],
-                [], "node:22-bookworm-slim", str(project),
+                [], IMAGES["node"], str(project),
             ))
     for manifest in [p for p in manifest_paths if p.name == "go.mod"]:
         project = manifest.parent
         plan.append(spec(f"go-tests{_id_suffix(project)}", "existing-tests", f"Run Go tests ({project})", "go", ["go", "test", "./..."],
-                          "A Go module was detected.", ["go"], [], "golang:1.24", str(project)))
+                          "A Go module was detected.", ["go"], [], IMAGES["go"], str(project)))
     for manifest in [p for p in manifest_paths if p.name == "Cargo.toml"]:
         project = manifest.parent
         plan.append(spec(f"rust-tests{_id_suffix(project)}", "existing-tests", f"Run Rust tests ({project})", "cargo", ["cargo", "test", "--all-targets"],
-                          "A Cargo project was detected.", ["cargo"], [], "rust:1.85", str(project)))
+                          "A Cargo project was detected.", ["cargo"], [], IMAGES["rust"], str(project)))
     for manifest in [p for p in manifest_paths if p.name == "pom.xml"]:
         project = manifest.parent
         plan.append(spec(f"maven-tests{_id_suffix(project)}", "existing-tests", f"Run Maven tests ({project})", "maven", ["mvn", "test", "-B"],
-                          "A Maven project was detected.", ["mvn"], ["**/surefire-reports/*.xml"], "maven:3.9-eclipse-temurin-21", str(project)))
+                          "A Maven project was detected.", ["mvn"], ["**/surefire-reports/*.xml"], IMAGES["maven"], str(project)))
     gradle_projects = [p.parent for p in manifest_paths if p.name in {"build.gradle", "build.gradle.kts"}]
     for project in _unique_paths(gradle_projects):
         executable = "./gradlew" if (root / project / "gradlew").exists() else "gradle"
         required = [] if executable.startswith("./") else [executable]
         plan.append(spec(f"gradle-tests{_id_suffix(project)}", "existing-tests", f"Run Gradle tests ({project})", "gradle", [executable, "test"],
-                          "A Gradle project was detected.", required, ["**/test-results/**/*.xml"], "gradle:8-jdk21", str(project)))
+                          "A Gradle project was detected.", required, ["**/test-results/**/*.xml"], IMAGES["gradle"], str(project)))
 
     if include_optional:
         if inventory.languages:
@@ -121,14 +122,14 @@ def build_plan(
                 "semgrep", "static", "Run semantic static analysis", "semgrep",
                 ["semgrep", "scan", "--config", "auto", "--sarif", "--output", ".omnitest/artifacts/semgrep.sarif", "."],
                 "Source files supported by Semgrep were detected.", ["semgrep"],
-                [".omnitest/artifacts/semgrep.sarif"], "semgrep/semgrep:latest",
+                [".omnitest/artifacts/semgrep.sarif"], IMAGES["semgrep"],
             ))
         if inventory.manifests or inventory.infrastructure:
             plan.append(spec(
                 "trivy", "security", "Scan dependencies, secrets and infrastructure", "trivy",
                 ["trivy", "fs", "--scanners", "vuln,secret,misconfig", "--format", "sarif", "--output", ".omnitest/artifacts/trivy.sarif", "."],
                 "Dependency or infrastructure manifests were detected.", ["trivy"],
-                [".omnitest/artifacts/trivy.sarif"], "aquasec/trivy:latest",
+                [".omnitest/artifacts/trivy.sarif"], IMAGES["trivy"],
             ))
         if inventory.api_specs:
             spec_path = inventory.api_specs[0]
@@ -138,14 +139,14 @@ def build_plan(
                 reason="An OpenAPI schema was detected; a base URL is still required for execution.",
                 risk_weight=RISK_WEIGHTS["api"], required_executables=["schemathesis"],
                 enabled=False, disabled_reason="Configure the API base URL and service startup command.",
-                runtime_image="schemathesis/schemathesis:stable",
+                runtime_image=IMAGES["schemathesis"],
             ))
         if "Playwright" in frameworks:
             plan.append(spec(
                 "playwright", "e2e", "Run browser end-to-end tests", "playwright",
                 ["npx", "playwright", "test", "--reporter=junit"],
                 "Playwright is declared by the project.", ["npx"],
-                [".omnitest/artifacts/playwright.xml"], "mcr.microsoft.com/playwright:latest",
+                [".omnitest/artifacts/playwright.xml"], IMAGES["playwright"],
             ))
     return _merge_configured_checks(plan, root, isolation)
 
