@@ -24,3 +24,33 @@ jobs:
       - run: pip install pytest
       - run: python -m pytest -q
       - run: python -m omnitest plan tests/fixtures/python_sample
+
+  # The packaged install and the Action are what users actually get; testing the
+  # source tree alone leaves both untested.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade build twine
+      - run: python -m build
+      - run: python -m twine check dist/*
+      - run: pip install dist/*.whl
+      - run: omnitest plan tests/fixtures/python_sample
+
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+        id: omnitest
+        with:
+          target: "."
+          execute: "true"
+          core-only: "true"
+      - name: The action must report a score it can explain
+        run: |
+          test -n "${{ steps.omnitest.outputs.risk-score }}"
+          test -n "${{ steps.omnitest.outputs.trust-score }}"
