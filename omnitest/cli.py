@@ -22,6 +22,10 @@ def parser() -> argparse.ArgumentParser:
     for name in ("inspect", "plan", "gaps"):
         command = sub.add_parser(name)
         command.add_argument("target", help="Local directory or Git URL")
+        if name == "plan":
+            # Availability depends on the isolation mode, so the plan must be
+            # asked the same question scan would ask.
+            command.add_argument("--isolation", choices=("copy", "docker", "in-place"), default="copy")
     scan = sub.add_parser("scan")
     scan.add_argument("target", help="Local directory or Git URL")
     scan.add_argument("--execute", action="store_true", help="Consent to execute discovered repository commands")
@@ -55,7 +59,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "inspect":
                 print(json.dumps(to_dict(inventory), indent=2))
                 return 0
-            plan = build_plan(inventory, target, include_optional=not getattr(args, "core_only", False))
+            plan = build_plan(
+                inventory, target, include_optional=not getattr(args, "core_only", False),
+                isolation=getattr(args, "isolation", "copy"),
+            )
             spots = identify_blind_spots(inventory, plan)
             candidates = propose_test_candidates(target, inventory, files=files)
             if args.command == "gaps":

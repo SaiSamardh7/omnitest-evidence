@@ -24,10 +24,13 @@ def resolve_target(target: str) -> Iterator[Path]:
         raise ValueError("git is required to inspect a remote repository")
     with tempfile.TemporaryDirectory(prefix="omnitest-clone-") as temp:
         destination = Path(temp) / "repository"
-        process = subprocess.run(
-            ["git", "clone", "--depth", "1", "--", target, str(destination)],
-            capture_output=True, text=True, timeout=300, check=False,
-        )
+        try:
+            process = subprocess.run(
+                ["git", "clone", "--depth", "1", "--", target, str(destination)],
+                capture_output=True, text=True, timeout=300, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise ValueError(f"Timed out after 300s cloning {target}") from None
         if process.returncode != 0:
             raise ValueError(f"Unable to clone target: {process.stderr.strip()}")
         yield destination

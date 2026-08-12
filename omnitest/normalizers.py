@@ -31,6 +31,10 @@ def _sarif(path: Path) -> tuple[list[Finding], list[str]]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return [], [f"Unreadable SARIF artifact: {path.name}"]
+    if not isinstance(data, dict) or "runs" not in data:
+        # A .json glob match is not automatically SARIF; claiming "0 findings"
+        # for an unrelated file would be fabricated evidence.
+        return [], [f"Ignored non-SARIF JSON artifact: {path.name}"]
     findings: list[Finding] = []
     total = 0
     for run in data.get("runs", []):
@@ -60,6 +64,8 @@ def _xml(path: Path) -> tuple[list[Finding], list[str], float | None]:
             rate = 0.0
         return [], [f"Coverage {path.name}: {rate:.1f}% line coverage"], rate
     suites = [root] if root.tag.endswith("testsuite") else list(root.iter("testsuite"))
+    if not suites:
+        return [], [f"Ignored unrecognised XML artifact: {path.name}"], None
     tests = failures = errors = skipped = 0
     findings: list[Finding] = []
     for suite in suites:
@@ -77,6 +83,14 @@ def _xml(path: Path) -> tuple[list[Finding], list[str], float | None]:
                     message=problem.attrib.get("message") or (problem.text or "Test failed")[:500],
                     path=case.attrib.get("file"), line=_as_int(case.attrib.get("line")), evidence_source=path.name,
                 ))
+    if tests == 0:
+        # A green exit code from a suite that ran nothing is the same false
+        # comfort as a missing tool reported as a pass.
+        findings.append(Finding(
+            rule_id="no-tests-executed", severity="error",
+            message="The suite reported zero executed tests, so it is not evidence that anything works.",
+            evidence_source=path.name,
+        ))
     return findings, [f"JUnit {path.name}: {tests} tests, {failures} failures, {errors} errors, {skipped} skipped"], None
 
 

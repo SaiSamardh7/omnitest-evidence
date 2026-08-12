@@ -56,6 +56,8 @@ Remote code is never executed unless `--execute` is supplied.
 
 Docker mode uses `--network none` unless `--network bridge` is explicitly selected. Images must already be present when networking is disabled. Dependency installation is not performed automatically.
 
+`copy` mode symlinks `node_modules` into the workspace rather than copying it, and Python checks use the project's own `.venv` interpreter when one exists, so checks run against the dependency set the repository declares. The trade-off is that a check writing inside `node_modules` writes into the real repository; use `--isolation docker`, which mounts the source read-only, when that matters.
+
 Independent checks run concurrently (`--jobs`, default 4). Each `copy`/`docker` check still gets its own workspace, so concurrency cannot cross-contaminate evidence; `in-place` shares one tree and is always run serially regardless of `--jobs`.
 
 Executed commands receive an allowlisted environment (`PATH`, `HOME`, locale, and the common toolchain variables such as `JAVA_HOME`, `CARGO_HOME` and `GOPATH`) in every mode, so host credentials held in environment variables are not handed to repository-controlled code. Pass `--inherit-env` to forward the full host environment when a check genuinely needs it.

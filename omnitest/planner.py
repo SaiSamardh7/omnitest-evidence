@@ -5,6 +5,7 @@ import os
 import shlex
 import shutil
 import sys
+from functools import partial
 from pathlib import Path
 
 from .models import BlindSpot, CheckSpec, Inventory
@@ -14,6 +15,17 @@ RISK_WEIGHTS = {
     "e2e": 7, "accessibility": 6, "integration": 7, "mutation": 6,
     "performance": 5, "generated-tests": 5,
 }
+
+
+def _missing_executables(required: list[str], image: str | None, isolation: str) -> list[str]:
+    """Availability depends on where the check will run, not on the host alone.
+
+    Under docker isolation the runtime image supplies the executable, so probing
+    the host PATH invents blind spots and inflates the reported risk score.
+    """
+    if isolation == "docker" and image:
+        return []
+    return [item for item in required if shutil.which(item) is None]
 
 
 def _spec(
@@ -28,8 +40,9 @@ def _spec(
     image: str | None = None,
     working_directory: str = ".",
     container_command: list[str] | None = None,
+    isolation: str = "copy",
 ) -> CheckSpec:
-    missing = [item for item in required if shutil.which(item) is None]
+    missing = _missing_executables(required, image, isolation)
     return CheckSpec(
         id=check_id,
         category=category,
@@ -48,7 +61,10 @@ def _spec(
     )
 
 
-def build_plan(inventory: Inventory, root: Path, include_optional: bool = True) -> list[CheckSpec]:
+def build_plan(
+    inventory: Inventory, root: Path, include_optional: bool = True, isolation: str = "copy",
+) -> list[CheckSpec]:
+    spec = partial(_spec, isolation=isolation)
     plan: list[CheckSpec] = []
     frameworks = set(inventory.frameworks)
     languages = set(inventory.languages)
@@ -60,10 +76,11 @@ def build_plan(inventory: Inventory, root: Path, include_optional: bool = True) 
         for project in _unique_paths(python_projects):
             suffix = _id_suffix(project)
             pytest_args = ["-m", "pytest", "--junitxml=.omnitest/artifacts/pytest.xml"]
-            plan.append(_spec(
+            interpreter = _project_interpreter(root / project)
+            plan.append(spec(
                 f"python-tests{suffix}", "existing-tests", f"Run Python tests ({project})", "pytest",
-                [sys.executable, *pytest_args],
-                "Python source and test files were detected.", [sys.executable],
+                [interpreter, *pytest_args],
+                "Python source and test files were detected.", [interpreter],
                 [".omnitest/artifacts/pytest.xml"], "python:3.12-slim", str(project),
                 container_command=["python", *pytest_args],
             ))
@@ -74,40 +91,40 @@ def build_plan(inventory: Inventory, root: Path, include_optional: bool = True) 
                 continue
             manager = "pnpm" if (root / project / "pnpm-lock.yaml").exists() else "yarn" if (root / project / "yarn.lock").exists() else "npm"
             suffix = _id_suffix(project)
-            plan.append(_spec(
+            plan.append(spec(
                 f"node-tests{suffix}", "existing-tests", f"Run Node.js tests ({project})", "node-package-script",
                 [manager, "test"], "A JavaScript package with a test script was detected.", [manager],
                 [], "node:22-bookworm-slim", str(project),
             ))
     for manifest in [p for p in manifest_paths if p.name == "go.mod"]:
         project = manifest.parent
-        plan.append(_spec(f"go-tests{_id_suffix(project)}", "existing-tests", f"Run Go tests ({project})", "go", ["go", "test", "./..."],
+        plan.append(spec(f"go-tests{_id_suffix(project)}", "existing-tests", f"Run Go tests ({project})", "go", ["go", "test", "./..."],
                           "A Go module was detected.", ["go"], [], "golang:1.24", str(project)))
     for manifest in [p for p in manifest_paths if p.name == "Cargo.toml"]:
         project = manifest.parent
-        plan.append(_spec(f"rust-tests{_id_suffix(project)}", "existing-tests", f"Run Rust tests ({project})", "cargo", ["cargo", "test", "--all-targets"],
+        plan.append(spec(f"rust-tests{_id_suffix(project)}", "existing-tests", f"Run Rust tests ({project})", "cargo", ["cargo", "test", "--all-targets"],
                           "A Cargo project was detected.", ["cargo"], [], "rust:1.85", str(project)))
     for manifest in [p for p in manifest_paths if p.name == "pom.xml"]:
         project = manifest.parent
-        plan.append(_spec(f"maven-tests{_id_suffix(project)}", "existing-tests", f"Run Maven tests ({project})", "maven", ["mvn", "test", "-B"],
+        plan.append(spec(f"maven-tests{_id_suffix(project)}", "existing-tests", f"Run Maven tests ({project})", "maven", ["mvn", "test", "-B"],
                           "A Maven project was detected.", ["mvn"], ["**/surefire-reports/*.xml"], "maven:3.9-eclipse-temurin-21", str(project)))
     gradle_projects = [p.parent for p in manifest_paths if p.name in {"build.gradle", "build.gradle.kts"}]
     for project in _unique_paths(gradle_projects):
         executable = "./gradlew" if (root / project / "gradlew").exists() else "gradle"
         required = [] if executable.startswith("./") else [executable]
-        plan.append(_spec(f"gradle-tests{_id_suffix(project)}", "existing-tests", f"Run Gradle tests ({project})", "gradle", [executable, "test"],
+        plan.append(spec(f"gradle-tests{_id_suffix(project)}", "existing-tests", f"Run Gradle tests ({project})", "gradle", [executable, "test"],
                           "A Gradle project was detected.", required, ["**/test-results/**/*.xml"], "gradle:8-jdk21", str(project)))
 
     if include_optional:
         if inventory.languages:
-            plan.append(_spec(
+            plan.append(spec(
                 "semgrep", "static", "Run semantic static analysis", "semgrep",
                 ["semgrep", "scan", "--config", "auto", "--sarif", "--output", ".omnitest/artifacts/semgrep.sarif", "."],
                 "Source files supported by Semgrep were detected.", ["semgrep"],
                 [".omnitest/artifacts/semgrep.sarif"], "semgrep/semgrep:latest",
             ))
         if inventory.manifests or inventory.infrastructure:
-            plan.append(_spec(
+            plan.append(spec(
                 "trivy", "security", "Scan dependencies, secrets and infrastructure", "trivy",
                 ["trivy", "fs", "--scanners", "vuln,secret,misconfig", "--format", "sarif", "--output", ".omnitest/artifacts/trivy.sarif", "."],
                 "Dependency or infrastructure manifests were detected.", ["trivy"],
@@ -124,16 +141,16 @@ def build_plan(inventory: Inventory, root: Path, include_optional: bool = True) 
                 runtime_image="schemathesis/schemathesis:stable",
             ))
         if "Playwright" in frameworks:
-            plan.append(_spec(
+            plan.append(spec(
                 "playwright", "e2e", "Run browser end-to-end tests", "playwright",
                 ["npx", "playwright", "test", "--reporter=junit"],
                 "Playwright is declared by the project.", ["npx"],
                 [".omnitest/artifacts/playwright.xml"], "mcr.microsoft.com/playwright:latest",
             ))
-    return _merge_configured_checks(plan, root)
+    return _merge_configured_checks(plan, root, isolation)
 
 
-def _merge_configured_checks(plan: list[CheckSpec], root: Path) -> list[CheckSpec]:
+def _merge_configured_checks(plan: list[CheckSpec], root: Path, isolation: str = "copy") -> list[CheckSpec]:
     config = root / ".omnitest.json"
     if not config.exists():
         return plan
@@ -153,12 +170,29 @@ def _merge_configured_checks(plan: list[CheckSpec], root: Path) -> list[CheckSpe
             adapter="custom", command=command, reason=raw.get("reason", "Configured by repository owner."),
             risk_weight=int(raw.get("risk_weight", RISK_WEIGHTS.get(category, 5))),
             required_executables=[command[0]], artifact_globs=list(raw.get("artifact_globs", [])),
-            runtime_image=raw.get("runtime_image"), enabled=shutil.which(command[0]) is not None,
-            disabled_reason=None if shutil.which(command[0]) else f"Required executable not installed: {command[0]}",
+            runtime_image=raw.get("runtime_image"),
+            enabled=not _missing_executables([command[0]], raw.get("runtime_image"), isolation),
+            disabled_reason=(
+                None if not _missing_executables([command[0]], raw.get("runtime_image"), isolation)
+                else f"Required executable not installed: {command[0]}"
+            ),
             source=".omnitest.json",
             working_directory=str(raw.get("working_directory", ".")),
         ))
     return plan
+
+
+def _project_interpreter(project: Path) -> str:
+    """Prefer the project's own virtualenv over whichever interpreter runs OmniTest.
+
+    Otherwise the tests import the host's site-packages, so the run reports on a
+    dependency set the repository never declared.
+    """
+    for relative in (Path(".venv") / "bin" / "python", Path(".venv") / "Scripts" / "python.exe"):
+        candidate = project / relative
+        if candidate.exists():
+            return str(candidate)
+    return sys.executable
 
 
 def _unique_paths(paths: list[Path]) -> list[Path]:

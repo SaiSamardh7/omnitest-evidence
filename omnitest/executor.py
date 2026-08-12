@@ -103,6 +103,7 @@ def _execute(
             temp = tempfile.TemporaryDirectory(prefix="omnitest-")
             work = Path(temp.name) / "repo"
             shutil.copytree(root, work, ignore=COPY_IGNORE)
+            _link_dependencies(root, work)
             command = check.command
         elif isolation == "docker":
             if not check.runtime_image:
@@ -125,9 +126,10 @@ def _execute(
         if isolation != "docker":
             (check_work / ".omnitest" / "artifacts").mkdir(parents=True, exist_ok=True)
         env = _build_env(inherit_environment)
+        run_started = time.time()
         process = subprocess.run(command, cwd=check_work, env=env, capture_output=True, text=True, timeout=timeout, check=False)
         search_root = artifact_search_root or check_work
-        artifact_paths = _find_artifacts(search_root, check.artifact_globs)
+        artifact_paths = _find_artifacts(search_root, check.artifact_globs, run_started)
         findings, evidence, coverage = normalize_artifacts(artifact_paths)
         status = "passed" if process.returncode == 0 and not any(f.severity == "error" for f in findings) else "failed"
         summary = f"{check.title} passed." if status == "passed" else f"{check.title} found failures or exited non-zero."
@@ -184,11 +186,39 @@ def _shell_quote(value: str) -> str:
     return "'" + value.replace("'", "'\"'\"'") + "'"
 
 
-def _find_artifacts(root: Path, patterns: list[str]) -> list[Path]:
+def _find_artifacts(root: Path, patterns: list[str], newer_than: float) -> list[Path]:
+    """Only artifacts this run produced are evidence about this run.
+
+    in-place isolation reuses the repository's own .omnitest/artifacts, so a
+    previous run's report would otherwise be read back as a fresh result.
+    """
     found: list[Path] = []
     for pattern in patterns:
-        found.extend(Path(item) for item in glob.glob(str(root / pattern), recursive=True) if Path(item).is_file())
+        for item in glob.glob(str(root / pattern), recursive=True):
+            path = Path(item)
+            if path.is_file() and path.stat().st_mtime >= newer_than:
+                found.append(path)
     return sorted(set(found))
+
+
+def _link_dependencies(source: Path, work: Path) -> None:
+    """Give the copy the dependencies its tests import.
+
+    Without this, `npm test` in the copy fails with "jest: not found" and the
+    result is reported as failing tests rather than a missing dependency tree.
+
+    ponytail: linked, not copied — copying node_modules dominates scan time.
+    Ceiling: a check that writes inside node_modules writes into the real
+    repository. Upgrade path: --isolation docker, which mounts source read-only.
+    """
+    for directory, subdirectories, _ in os.walk(source):
+        if "node_modules" in subdirectories:
+            relative = Path(directory).relative_to(source) / "node_modules"
+            link = work / relative
+            if not link.exists():
+                link.parent.mkdir(parents=True, exist_ok=True)
+                os.symlink(source / relative, link, target_is_directory=True)
+        subdirectories[:] = [d for d in subdirectories if d not in SKIP_DIRS]
 
 
 def _not_executed(check: CheckSpec) -> CheckResult:

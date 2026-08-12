@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -86,6 +87,44 @@ class ExecutorTests(unittest.TestCase):
         results = execute_plan(FIXTURE, plan, allow_execution=True, isolation="copy", jobs=4)
         self.assertEqual([r.check_id for r in results], ["first", "missing", "last"])
         self.assertEqual([r.status for r in results], ["passed", "unavailable", "passed"])
+
+    def test_stale_artifacts_from_an_earlier_run_are_not_reported_as_fresh(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repository"
+            artifacts = root / ".omnitest" / "artifacts"
+            artifacts.mkdir(parents=True)
+            stale = artifacts / "pytest.xml"
+            stale.write_text('<testsuite tests="9" failures="0"/>', encoding="utf-8")
+            old = time.time() - 3600
+            os.utime(stale, (old, old))
+
+            check = CheckSpec(
+                "python-tests", "existing-tests", "Python", "pytest",
+                [sys.executable, "-c", "pass"], "test", 7,
+                artifact_globs=[".omnitest/artifacts/pytest.xml"],
+            )
+            result = execute_plan(root, [check], allow_execution=True, isolation="in-place")[0]
+            self.assertEqual(result.artifacts, [])
+            self.assertNotIn("9 tests", " ".join(result.evidence))
+
+    def test_copy_isolation_gives_the_workspace_its_dependencies(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repository"
+            (root / "node_modules" / ".bin").mkdir(parents=True)
+            (root / "node_modules" / ".bin" / "marker").write_text("installed\n")
+            (root / "packages" / "api" / "node_modules").mkdir(parents=True)
+
+            check = CheckSpec(
+                "deps", "existing-tests", "Deps", "custom",
+                [sys.executable, "-c",
+                 "import pathlib;print(pathlib.Path('node_modules/.bin/marker').read_text().strip());"
+                 "print(pathlib.Path('packages/api/node_modules').is_dir())"],
+                "test", 1,
+            )
+            result = execute_plan(root, [check], allow_execution=True, isolation="copy")[0]
+            self.assertEqual(result.status, "passed", result.stderr_tail)
+            self.assertIn("installed", result.stdout_tail)
+            self.assertIn("True", result.stdout_tail, "nested node_modules was not linked")
 
     def test_docker_prefers_the_portable_container_command(self):
         check = CheckSpec(

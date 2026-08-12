@@ -1,7 +1,9 @@
 import json
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 from omnitest.cli import main
 
@@ -20,6 +22,14 @@ class CliTests(unittest.TestCase):
             self.assertEqual(report["schema_version"], "1.0")
             self.assertEqual(report["results"][0]["status"], "not-run")
             self.assertIn("What was never tested", md_path.read_text(encoding="utf-8"))
+
+    def test_clone_timeout_is_reported_not_raised(self):
+        with mock.patch("omnitest.targets.shutil.which", return_value="/usr/bin/git"), \
+             mock.patch(
+                 "omnitest.targets.subprocess.run",
+                 side_effect=subprocess.TimeoutExpired(cmd="git clone", timeout=300),
+             ):
+            self.assertEqual(main(["inspect", "https://example.invalid/repo.git"]), 2)
 
 
 if __name__ == "__main__":
