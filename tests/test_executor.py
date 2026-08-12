@@ -107,6 +107,30 @@ class ExecutorTests(unittest.TestCase):
             self.assertEqual(result.artifacts, [])
             self.assertNotIn("9 tests", " ".join(result.evidence))
 
+    def test_exit_zero_without_the_promised_artifact_is_not_reported_as_passed(self):
+        # The failure this guards: a runner whose reporter flag silently stopped
+        # working, or a suite that exited 0 after collecting nothing.
+        check = CheckSpec(
+            "python-tests", "existing-tests", "Python", "pytest",
+            [sys.executable, "-c", "pass"], "test", 7,
+            artifact_globs=[".omnitest/artifacts/pytest.xml"],
+        )
+        result = execute_plan(FIXTURE, [check], allow_execution=True, isolation="copy")[0]
+        self.assertEqual(result.status, "passed-unverified")
+        self.assertEqual(result.exit_code, 0)
+        self.assertLess(result.confidence, 0.5)
+        self.assertIn("unverified", result.summary)
+
+    def test_a_check_promising_no_artifact_still_passes_on_its_exit_code(self):
+        # `go test ./...` and `npm test` produce no report by default; the exit
+        # code is the evidence and must not be downgraded.
+        check = CheckSpec(
+            "node-tests", "existing-tests", "Node", "custom",
+            [sys.executable, "-c", "pass"], "test", 7,
+        )
+        result = execute_plan(FIXTURE, [check], allow_execution=True, isolation="copy")[0]
+        self.assertEqual(result.status, "passed")
+
     def test_copy_isolation_gives_the_workspace_its_dependencies(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "repository"
@@ -133,8 +157,19 @@ class ExecutorTests(unittest.TestCase):
             runtime_image="python:3.12-slim", container_command=["python", "-m", "pytest"],
         )
         rendered = " ".join(_docker_command(FIXTURE, check, "none", FIXTURE))
-        self.assertIn("'python' '-m' 'pytest'", rendered)
+        self.assertIn("python -m pytest", rendered)
         self.assertNotIn("/opt/some-host-only/bin/python3", rendered)
+
+    def test_docker_working_directory_and_command_survive_shell_metacharacters(self):
+        check = CheckSpec(
+            "hostile", "existing-tests", "Hostile", "custom",
+            ["./run tests", "--name", "a'b; rm -rf /"], "test", 7,
+            runtime_image="python:3.12-slim", working_directory="services/my app",
+        )
+        rendered = " ".join(_docker_command(FIXTURE, check, "none", FIXTURE))
+        self.assertIn("cd '/work/services/my app'", rendered)
+        self.assertIn("'./run tests'", rendered)
+        self.assertNotIn("; rm -rf / ", rendered, "argument escaped its quoting")
 
 
 if __name__ == "__main__":

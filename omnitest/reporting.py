@@ -30,11 +30,16 @@ def calculate_risk(plan: list[CheckSpec], results: list[CheckResult], spots: lis
     failed = 0.0
     evidenced_weight = 0.0
     confidence_weight = 0.0
-    factor = {"failed": 1.0, "error": 0.9, "unavailable": 0.65, "not-run": 0.5, "passed": 0.0}
+    # passed-unverified sits between a pass and an unavailable check: the command
+    # ran, so it is evidence, but nothing corroborates the exit code.
+    factor = {
+        "failed": 1.0, "error": 0.9, "unavailable": 0.65, "passed-unverified": 0.6,
+        "not-run": 0.5, "passed": 0.0,
+    }
     for result in results:
         weight = weights.get(result.check_id, 5)
         failed += weight * factor.get(result.status, 0.75)
-        if result.status in {"passed", "failed"}:
+        if result.status in {"passed", "passed-unverified", "failed"}:
             evidenced_weight += weight
             confidence_weight += weight * result.confidence
     blind = sum(spot.risk_weight for spot in spots)
@@ -64,6 +69,12 @@ def markdown(report: Report) -> str:
     ]
     passed = [result for result in report.results if result.status == "passed"]
     lines.extend([f"- {r.summary} Evidence: {', '.join(r.evidence) or 'process exit status'}" for r in passed] or ["- Nothing was executed successfully."])
+    lines.extend(["", "## What passed without verifiable evidence", ""])
+    unverified = [result for result in report.results if result.status == "passed-unverified"]
+    lines.extend(
+        [f"- **{r.check_id}**: {r.summary} {r.root_cause_hint}" for r in unverified]
+        or ["- Every executed check that promised a report produced one."]
+    )
     lines.extend(["", "## What failed", ""])
     failed = [result for result in report.results if result.status in {"failed", "error"}]
     lines.extend([f"- **{r.check_id}**: {r.summary}" for r in failed] or ["- No executed check failed."])
