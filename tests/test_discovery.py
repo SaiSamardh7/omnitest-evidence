@@ -1,4 +1,6 @@
 from pathlib import Path
+import shutil
+import tempfile
 import unittest
 
 from omnitest.discovery import inspect_repository
@@ -14,6 +16,27 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn("Python", inventory.languages)
         self.assertIn("pytest", inventory.frameworks)
         self.assertEqual(len(inventory.test_files), 1)
+
+    def test_scans_a_repository_stored_under_an_ignored_directory_name(self):
+        """SKIP_DIRS must apply below the root, not to the absolute path."""
+        with tempfile.TemporaryDirectory() as temp:
+            for ignored in ("build", "dist", "target", "node_modules"):
+                root = Path(temp) / ignored / "repository"
+                shutil.copytree(FIXTURES / "python_sample", root)
+                inventory = inspect_repository(root)
+                self.assertIn("Python", inventory.languages, f"blind under {ignored}/")
+                self.assertEqual(len(inventory.test_files), 1, f"blind under {ignored}/")
+
+    def test_compiled_artifacts_are_not_counted_as_tests(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repository"
+            shutil.copytree(FIXTURES / "python_sample", root)
+            cache = root / "tests" / "__pycache__"
+            cache.mkdir(parents=True)
+            (cache / "test_auth_service.cpython-312.pyc").write_bytes(b"\x00compiled")
+            (root / "tests" / "fixture_data.json").write_text("{}")
+            inventory = inspect_repository(root)
+            self.assertEqual(inventory.test_files, ["tests/test_auth_service.py"])
 
     def test_detects_node_frameworks(self):
         inventory = inspect_repository(FIXTURES / "node_sample")

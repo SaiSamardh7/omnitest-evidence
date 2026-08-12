@@ -20,3 +20,6 @@ include = ["omnitest*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Fixture repositories are inputs to the suite, not part of it: they are
+# deliberately un-importable from the project root.
+norecursedirs = ["fixtures"]

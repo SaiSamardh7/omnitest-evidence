@@ -13,6 +13,34 @@ from .normalizers import normalize_artifacts
 
 TAIL_LIMIT = 8_000
 
+# Discovered commands are repository-controlled code. Handing them the whole
+# host environment hands them every credential it holds, so only variables the
+# common toolchains genuinely need are forwarded by default.
+ENV_ALLOWLIST = frozenset({
+    "PATH", "HOME", "LANG", "TERM", "TMPDIR", "TEMP", "TMP", "USER", "LOGNAME",
+    "SHELL", "SYSTEMROOT", "COMSPEC", "PATHEXT",
+    "JAVA_HOME", "GOPATH", "GOROOT", "GOCACHE", "GOMODCACHE",
+    "CARGO_HOME", "RUSTUP_HOME", "VIRTUAL_ENV", "PYENV_ROOT", "CONDA_PREFIX",
+    "NODE_PATH", "NVM_DIR", "PNPM_HOME", "GRADLE_USER_HOME", "M2_HOME", "MAVEN_OPTS",
+})
+ENV_ALLOWED_PREFIXES = ("LC_", "npm_config_")
+
+
+def _build_env(inherit_environment: bool) -> dict[str, str]:
+    if inherit_environment:
+        env = os.environ.copy()
+    else:
+        env = {
+            key: value for key, value in os.environ.items()
+            if key.upper() in ENV_ALLOWLIST or key.startswith(ENV_ALLOWED_PREFIXES)
+        }
+    env.update({
+        "CI": "true",
+        "NO_COLOR": "1",
+        "PLAYWRIGHT_JUNIT_OUTPUT_NAME": ".omnitest/artifacts/playwright.xml",
+    })
+    return env
+
 
 def execute_plan(
     root: Path,
@@ -22,6 +50,7 @@ def execute_plan(
     isolation: str = "copy",
     network: str = "none",
     timeout: int = 600,
+    inherit_environment: bool = False,
 ) -> list[CheckResult]:
     if not allow_execution:
         return [_not_executed(check) for check in plan]
@@ -30,11 +59,17 @@ def execute_plan(
         if not check.enabled and not (isolation == "docker" and check.runtime_image):
             results.append(_disabled(check))
             continue
-        results.append(_execute(root, check, isolation=isolation, network=network, timeout=timeout))
+        results.append(_execute(
+            root, check, isolation=isolation, network=network, timeout=timeout,
+            inherit_environment=inherit_environment,
+        ))
     return results
 
 
-def _execute(root: Path, check: CheckSpec, *, isolation: str, network: str, timeout: int) -> CheckResult:
+def _execute(
+    root: Path, check: CheckSpec, *, isolation: str, network: str, timeout: int,
+    inherit_environment: bool = False,
+) -> CheckResult:
     started = time.monotonic()
     temp: tempfile.TemporaryDirectory[str] | None = None
     work = root
@@ -65,12 +100,7 @@ def _execute(root: Path, check: CheckSpec, *, isolation: str, network: str, time
             return _error(check, f"Working directory does not exist: {check.working_directory}", "Correct working_directory in .omnitest.json.")
         if isolation != "docker":
             (check_work / ".omnitest" / "artifacts").mkdir(parents=True, exist_ok=True)
-        env = os.environ.copy()
-        env.update({
-            "CI": "true",
-            "NO_COLOR": "1",
-            "PLAYWRIGHT_JUNIT_OUTPUT_NAME": ".omnitest/artifacts/playwright.xml",
-        })
+        env = _build_env(inherit_environment)
         process = subprocess.run(command, cwd=check_work, env=env, capture_output=True, text=True, timeout=timeout, check=False)
         search_root = artifact_search_root or check_work
         artifact_paths = _find_artifacts(search_root, check.artifact_globs)
@@ -107,7 +137,9 @@ def _execute(root: Path, check: CheckSpec, *, isolation: str, network: str, time
 
 
 def _docker_command(root: Path, check: CheckSpec, network: str, results: Path) -> list[str]:
-    shell_command = " ".join(_shell_quote(part) for part in check.command)
+    # check.command may reference host-only absolute paths (such as the running
+    # interpreter), which do not exist inside runtime_image.
+    shell_command = " ".join(_shell_quote(part) for part in (check.container_command or check.command))
     wrapped = (
         "tar -C /source --exclude=.git --exclude=.omnitest --exclude=node_modules --exclude=target --exclude=.venv -cf - . "
         "| tar -C /work -xf - && "

@@ -31,6 +31,10 @@ def parser() -> argparse.ArgumentParser:
     scan.add_argument("--output", type=Path, default=Path("omnitest-report.json"))
     scan.add_argument("--markdown", type=Path, default=Path("omnitest-report.md"))
     scan.add_argument("--core-only", action="store_true", help="Do not plan optional specialist tools")
+    scan.add_argument(
+        "--inherit-env", action="store_true",
+        help="Forward the full host environment to executed commands, including any credentials it holds",
+    )
     return root
 
 
@@ -56,11 +60,15 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             results = execute_plan(
                 target, plan, allow_execution=args.execute, isolation=args.isolation,
-                network=args.network, timeout=args.timeout,
+                network=args.network, timeout=args.timeout, inherit_environment=args.inherit_env,
             )
             report = build_report(
                 args.target, inventory, plan, results, spots, candidates,
-                {"execution_allowed": args.execute, "isolation": args.isolation, "network": args.network, "timeout": args.timeout},
+                {
+                    "execution_allowed": args.execute, "isolation": args.isolation,
+                    "network": args.network, "timeout": args.timeout,
+                    "environment": "host-inherited" if args.inherit_env else "allowlisted",
+                },
             )
             write_json(report, args.output)
             args.markdown.parent.mkdir(parents=True, exist_ok=True)

@@ -10,6 +10,7 @@ from .models import Inventory, Signal, relative
 SKIP_DIRS = {
     ".git", ".hg", ".svn", ".idea", ".next", ".nuxt", ".tox", ".venv",
     "build", "coverage", "dist", "node_modules", "target", "vendor",
+    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
 }
 LANGUAGES = {
     ".py": "Python", ".pyi": "Python", ".js": "JavaScript", ".jsx": "JavaScript",
@@ -32,10 +33,24 @@ TEST_PATTERNS = (
 )
 
 
+def is_skipped(path: Path, root: Path) -> bool:
+    """Skip decisions must consider the path *below* the root only.
+
+    Testing ``path.parts`` includes the directories above the repository, so a
+    repository stored under any directory named ``build``/``dist``/``target``
+    would otherwise be skipped in its entirety.
+    """
+    try:
+        relative_parts = path.relative_to(root).parts
+    except ValueError:
+        return True
+    return any(part in SKIP_DIRS for part in relative_parts)
+
+
 def _walk(root: Path, max_files: int):
     count = 0
     for path in root.rglob("*"):
-        if any(part in SKIP_DIRS for part in path.parts):
+        if is_skipped(path, root):
             continue
         if not path.is_file():
             continue
@@ -66,7 +81,7 @@ def inspect_repository(root: Path, max_files: int = 50_000) -> Inventory:
             language_counts[LANGUAGES[path.suffix.lower()]] += 1
         if path.name in MANIFESTS or path.name.startswith("Dockerfile."):
             inventory.manifests.append(rel)
-        if any(pattern.search(rel) for pattern in TEST_PATTERNS):
+        if path.suffix.lower() in LANGUAGES and any(pattern.search(rel) for pattern in TEST_PATTERNS):
             inventory.test_files.append(rel)
         lowered = path.name.lower()
         if lowered in {"openapi.json", "openapi.yaml", "openapi.yml", "swagger.json", "swagger.yaml", "swagger.yml"}:
@@ -101,7 +116,7 @@ def inspect_repository(root: Path, max_files: int = 50_000) -> Inventory:
 
 def _inspect_package_json(root: Path, inventory: Inventory) -> None:
     for manifest in root.rglob("package.json"):
-        if any(part in SKIP_DIRS for part in manifest.parts):
+        if is_skipped(manifest, root):
             continue
         try:
             data = json.loads(_read_text(manifest))
@@ -153,7 +168,7 @@ def _inspect_compose(root: Path, inventory: Inventory) -> None:
     """Extract top-level Compose service names without requiring a YAML dependency."""
     compose_names = {"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"}
     for path in root.rglob("*"):
-        if path.name not in compose_names or any(part in SKIP_DIRS for part in path.parts):
+        if path.name not in compose_names or is_skipped(path, root):
             continue
         in_services = False
         service_indent = 0

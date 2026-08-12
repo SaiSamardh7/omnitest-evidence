@@ -27,6 +27,7 @@ def _spec(
     artifacts: list[str] | None = None,
     image: str | None = None,
     working_directory: str = ".",
+    container_command: list[str] | None = None,
 ) -> CheckSpec:
     missing = [item for item in required if shutil.which(item) is None]
     return CheckSpec(
@@ -40,6 +41,7 @@ def _spec(
         required_executables=required,
         artifact_globs=artifacts or [],
         runtime_image=image,
+        container_command=container_command,
         enabled=not missing,
         disabled_reason=f"Required executable(s) not installed: {', '.join(missing)}" if missing else None,
         working_directory=working_directory,
@@ -57,11 +59,13 @@ def build_plan(inventory: Inventory, root: Path, include_optional: bool = True) 
         python_projects = [p.parent for p in manifest_paths if p.name == "pyproject.toml"] or [Path(".")]
         for project in _unique_paths(python_projects):
             suffix = _id_suffix(project)
+            pytest_args = ["-m", "pytest", "--junitxml=.omnitest/artifacts/pytest.xml"]
             plan.append(_spec(
                 f"python-tests{suffix}", "existing-tests", f"Run Python tests ({project})", "pytest",
-                [sys.executable, "-m", "pytest", "--junitxml=.omnitest/artifacts/pytest.xml"],
-                "Python source and test files were detected.", [Path(sys.executable).name],
+                [sys.executable, *pytest_args],
+                "Python source and test files were detected.", [sys.executable],
                 [".omnitest/artifacts/pytest.xml"], "python:3.12-slim", str(project),
+                container_command=["python", *pytest_args],
             ))
     if {"JavaScript", "TypeScript"} & languages:
         for manifest in [p for p in manifest_paths if p.name == "package.json"]:

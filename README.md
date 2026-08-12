@@ -56,6 +56,8 @@ Remote code is never executed unless `--execute` is supplied.
 
 Docker mode uses `--network none` unless `--network bridge` is explicitly selected. Images must already be present when networking is disabled. Dependency installation is not performed automatically.
 
+Executed commands receive an allowlisted environment (`PATH`, `HOME`, locale, and the common toolchain variables such as `JAVA_HOME`, `CARGO_HOME` and `GOPATH`) in every mode, so host credentials held in environment variables are not handed to repository-controlled code. Pass `--inherit-env` to forward the full host environment when a check genuinely needs it.
+
 No general-purpose sandbox makes hostile builds perfectly safe. Use a disposable VM for adversarial repositories.
 
 ## Repository configuration

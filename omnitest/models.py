@@ -40,6 +40,10 @@ class CheckSpec:
     required_executables: list[str] = field(default_factory=list)
     artifact_globs: list[str] = field(default_factory=list)
     runtime_image: str | None = None
+    # Commands may embed host-specific absolute paths (for example the current
+    # interpreter). When the check runs inside runtime_image, this portable
+    # variant is used instead.
+    container_command: list[str] | None = None
     enabled: bool = True
     disabled_reason: str | None = None
     source: str = "discovered"
